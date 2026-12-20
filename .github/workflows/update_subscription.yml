@@ -34,5 +34,5 @@ jobs:
           git config --global user.name "wstszx"
           git config --global user.email "mywstszx@gmail.com"
           git add subscription.txt clash.yaml
-          git commit -m "Update subscription.txt" || echo "No changes to commit"
+          git commit -m "Update subscriptions" || echo "No changes to commit"
           git push
