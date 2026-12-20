@@ -3,17 +3,10 @@ import html
 import json
 import re
 import sys
+import urllib.parse
 from collections import Counter
 
 import requests
-
-# Windows 控制台默认不是 UTF-8，避免打印中文时报错
-if hasattr(sys.stdout, "reconfigure") and (sys.stdout.encoding or "").lower() not in ("utf-8", "utf8"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 # 抓取源，可添加多个地址，结果会合并去重
 SOURCES = [
@@ -42,6 +35,14 @@ RAW_VMESS_RE = re.compile(
     r"(?:[^a-zA-Z0-9+/=]|^)((?:ew|ey)[a-zA-Z0-9+/=]{50,})(?:[^a-zA-Z0-9+/=]|$)"
 )
 
+# Windows 控制台默认不是 UTF-8，避免打印中文时报错
+if hasattr(sys.stdout, "reconfigure") and (sys.stdout.encoding or "").lower() not in ("utf-8", "utf8"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def decode_cfemail(value):
     """还原 Cloudflare 的 data-cfemail 混淆（第一个字节是异或密钥）。"""
@@ -50,6 +51,18 @@ def decode_cfemail(value):
         return ""
     key = data[0]
     return "".join(chr(byte ^ key) for byte in data[1:])
+
+
+def b64_decode_any(value):
+    """解码 base64，自动兼容 urlsafe 和缺少 padding 的情况。"""
+    value = value.strip()
+    value += "=" * (-len(value) % 4)
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            return decoder(value).decode("utf-8")
+        except Exception:
+            continue
+    return ""
 
 
 def parse_vmess(link):
@@ -124,8 +137,300 @@ def extract_links(content):
     return cleaned
 
 
-def build_subscription(sources):
-    """抓取所有源站，合并去重后返回 base64 订阅内容；没有节点时返回 None。"""
+def split_uri(link):
+    """拆分节点 URI：返回 (query 字典, 主机, 端口, 名称, 用户信息)。"""
+    parsed = urllib.parse.urlsplit(link)
+    query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+    host = parsed.hostname or ""
+    port = parsed.port
+    name = urllib.parse.unquote(parsed.fragment) if parsed.fragment else ""
+    netloc = parsed.netloc
+    userinfo = netloc.rsplit("@", 1)[0] if "@" in netloc else ""
+    return query, host, port, name, userinfo
+
+
+def split_alpn(value):
+    return [item for item in (value or "").split(",") if item]
+
+
+def truthy(value):
+    return str(value).lower() in ("1", "true", "yes")
+
+
+def parse_node(link):
+    """把节点 URI 转成 mihomo (Clash.Meta) 的 proxy 字典，不支持时返回 None。"""
+    scheme = link.split("://", 1)[0].lower()
+    parsers = {
+        "vmess": parse_vmess_node,
+        "anytls": parse_anytls_node,
+        "vless": parse_vless_node,
+        "trojan": parse_trojan_node,
+        "hysteria2": parse_hysteria2_node,
+        "hy2": parse_hysteria2_node,
+        "ss": parse_ss_node,
+    }
+    parser = parsers.get(scheme)
+    if parser is None:
+        return None
+    try:
+        return parser(link)
+    except Exception as e:
+        print(f"解析节点失败 ({scheme}): {e}")
+        return None
+
+
+def parse_vmess_node(link):
+    data = parse_vmess(link)
+    if not data:
+        return None
+    server = str(data.get("add", "")).strip()
+    port = int(str(data.get("port", "0")))
+    uuid = str(data.get("id", "")).strip()
+    if not (server and port and uuid):
+        return None
+
+    proxy = {
+        "name": str(data.get("ps") or f"vmess-{server}").strip(),
+        "type": "vmess",
+        "server": server,
+        "port": port,
+        "uuid": uuid,
+        "alterId": int(str(data.get("aid") or 0)),
+        "cipher": str(data.get("scy") or "auto"),
+        "udp": True,
+    }
+    if str(data.get("tls") or "").lower() in ("tls", "reality"):
+        proxy["tls"] = True
+    if data.get("sni"):
+        proxy["servername"] = str(data["sni"])
+    if data.get("fp"):
+        proxy["client-fingerprint"] = str(data["fp"])
+    if data.get("alpn"):
+        proxy["alpn"] = split_alpn(str(data["alpn"]))
+    if data.get("insecure") and truthy(data["insecure"]):
+        proxy["skip-cert-verify"] = True
+
+    network = str(data.get("net") or "tcp").lower()
+    proxy["network"] = network
+    if network == "ws":
+        ws_opts = {"path": str(data.get("path") or "/")}
+        if data.get("host"):
+            ws_opts["headers"] = {"Host": str(data["host"])}
+        proxy["ws-opts"] = ws_opts
+    elif network == "grpc":
+        proxy["grpc-opts"] = {"grpc-service-name": str(data.get("path") or "")}
+    return proxy
+
+
+def parse_anytls_node(link):
+    query, host, port, name, userinfo = split_uri(link)
+    password = urllib.parse.unquote(userinfo)
+    if not (host and port and password):
+        return None
+    proxy = {
+        "name": name or f"anytls-{host}",
+        "type": "anytls",
+        "server": host,
+        "port": port,
+        "password": password,
+        "udp": True,
+        "sni": query.get("sni") or host,
+    }
+    if truthy(query.get("insecure")) or truthy(query.get("allowInsecure")):
+        proxy["skip-cert-verify"] = True
+    if query.get("alpn"):
+        proxy["alpn"] = split_alpn(query["alpn"])
+    return proxy
+
+
+def parse_vless_node(link):
+    query, host, port, name, userinfo = split_uri(link)
+    uuid = urllib.parse.unquote(userinfo)
+    if not (host and port and uuid):
+        return None
+
+    proxy = {
+        "name": name or f"vless-{host}",
+        "type": "vless",
+        "server": host,
+        "port": port,
+        "uuid": uuid,
+        "udp": True,
+    }
+    security = (query.get("security") or "").lower()
+    if security in ("tls", "reality", "xtls"):
+        proxy["tls"] = True
+    if query.get("sni"):
+        proxy["servername"] = query["sni"]
+    if query.get("fp"):
+        proxy["client-fingerprint"] = query["fp"]
+    if query.get("flow"):
+        proxy["flow"] = query["flow"]
+    if query.get("alpn"):
+        proxy["alpn"] = split_alpn(query["alpn"])
+    if truthy(query.get("allowInsecure")):
+        proxy["skip-cert-verify"] = True
+    if security == "reality":
+        reality = {}
+        if query.get("pbk"):
+            reality["public-key"] = query["pbk"]
+        if query.get("sid"):
+            reality["short-id"] = query["sid"]
+        if reality:
+            proxy["reality-opts"] = reality
+
+    network = (query.get("type") or "tcp").lower()
+    proxy["network"] = network
+    if network == "ws":
+        ws_opts = {"path": query.get("path") or "/"}
+        if query.get("host"):
+            ws_opts["headers"] = {"Host": query["host"]}
+        proxy["ws-opts"] = ws_opts
+    elif network == "grpc":
+        proxy["grpc-opts"] = {"grpc-service-name": query.get("serviceName") or ""}
+    return proxy
+
+
+def parse_trojan_node(link):
+    query, host, port, name, userinfo = split_uri(link)
+    password = urllib.parse.unquote(userinfo)
+    if not (host and port and password):
+        return None
+
+    proxy = {
+        "name": name or f"trojan-{host}",
+        "type": "trojan",
+        "server": host,
+        "port": port,
+        "password": password,
+        "udp": True,
+        "sni": query.get("sni") or query.get("peer") or host,
+    }
+    if truthy(query.get("allowInsecure")) or truthy(query.get("insecure")):
+        proxy["skip-cert-verify"] = True
+    if (query.get("type") or "").lower() == "ws":
+        proxy["network"] = "ws"
+        ws_opts = {"path": query.get("path") or "/"}
+        if query.get("host"):
+            ws_opts["headers"] = {"Host": query["host"]}
+        proxy["ws-opts"] = ws_opts
+    return proxy
+
+
+def parse_hysteria2_node(link):
+    query, host, port, name, userinfo = split_uri(link)
+    password = urllib.parse.unquote(userinfo)
+    if not (host and port and password):
+        return None
+
+    proxy = {
+        "name": name or f"hy2-{host}",
+        "type": "hysteria2",
+        "server": host,
+        "port": port,
+        "password": password,
+    }
+    if query.get("sni"):
+        proxy["sni"] = query["sni"]
+    if truthy(query.get("insecure")):
+        proxy["skip-cert-verify"] = True
+    if query.get("obfs"):
+        proxy["obfs"] = query["obfs"]
+        proxy["obfs-password"] = query.get("obfs-password") or ""
+    return proxy
+
+
+def parse_ss_node(link):
+    body = link[len("ss://"):]
+    if "#" in body:
+        body = body.split("#", 1)[0]
+    if "?" in body:
+        body = body.split("?", 1)[0]
+
+    if "@" in body:
+        userinfo, hostport = body.rsplit("@", 1)
+        decoded = b64_decode_any(userinfo)
+        method, _, password = decoded.partition(":")
+    else:
+        decoded = b64_decode_any(body)
+        userinfo, _, hostport = decoded.rpartition("@")
+        method, _, password = userinfo.partition(":")
+
+    host, _, port = hostport.rpartition(":")
+    if not (host and port and method and password):
+        return None
+    return {
+        "name": f"ss-{host}",
+        "type": "ss",
+        "server": host,
+        "port": int(port),
+        "cipher": method,
+        "password": password,
+        "udp": True,
+    }
+
+
+def yaml_scalar(value):
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (int, float)):
+        return str(value)
+    # JSON 字符串也是合法的 YAML 双引号标量
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def to_yaml(value, indent=0):
+    """极简 YAML 序列化，只支持 dict/list/标量，够订阅配置使用。"""
+    pad = "  " * indent
+    if isinstance(value, dict):
+        lines = []
+        for key, item in value.items():
+            if isinstance(item, (dict, list)):
+                if not item:
+                    lines.append(f"{pad}{key}: {'[]' if isinstance(item, list) else '{}'}")
+                else:
+                    lines.append(f"{pad}{key}:")
+                    lines.append(to_yaml(item, indent + 1))
+            else:
+                lines.append(f"{pad}{key}: {yaml_scalar(item)}")
+        return "\n".join(lines)
+    if isinstance(value, list):
+        lines = []
+        for item in value:
+            if isinstance(item, (dict, list)) and item:
+                rendered = to_yaml(item, indent + 1).splitlines()
+                first = rendered[0][len("  " * (indent + 1)):]
+                lines.append(f"{pad}- {first}")
+                lines.extend(rendered[1:])
+            else:
+                lines.append(f"{pad}- {yaml_scalar(item)}")
+        return "\n".join(lines)
+    return pad + yaml_scalar(value)
+
+
+def build_clash_config(proxies):
+    """生成 FlClash/mihomo 可直接导入的完整配置。"""
+    names = [proxy["name"] for proxy in proxies]
+    config = {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "log-level": "info",
+        "proxies": proxies,
+        "proxy-groups": [
+            {"name": "PROXY", "type": "select", "proxies": names + ["DIRECT"]},
+        ],
+        "rules": ["MATCH,PROXY"],
+    }
+    return to_yaml(config) + "\n"
+
+
+def collect_unique_links(sources):
+    """抓取所有源站并合并去重；没有任何节点时返回空列表。"""
     all_links = []
     for url in sources:
         print(f"正在从以下地址抓取链接:\n{url}\n")
@@ -139,36 +444,62 @@ def build_subscription(sources):
         all_links.extend(links)
 
     if not all_links:
-        print("没有找到任何有效节点链接。")
-        return None
+        return []
 
     unique_links = advanced_deduplication(all_links)
-
     print("\n--- 提取并去重后的结果 ---")
     print(f"总计保留 {len(unique_links)} 条独立链接:")
     counts = Counter(link.split("://", 1)[0].lower() for link in unique_links)
     print("(" + ", ".join(f"{name}: {num}" for name, num in sorted(counts.items())) + ")")
     print("--------------------------")
+    return unique_links
 
-    # 标准 base64（不是 urlsafe），兼容 v2rayN / v2rayNG / Shadowrocket 等客户端
-    combined_links_str = "\n".join(unique_links)
-    return base64.b64encode(combined_links_str.encode("utf-8")).decode("utf-8")
+
+def main():
+    unique_links = collect_unique_links(SOURCES)
+    if not unique_links:
+        print("没有找到任何有效节点链接。")
+        return 1
+
+    # v2ray 系客户端（v2rayN / v2rayNG / Shadowrocket）用的 base64 订阅
+    subscription = base64.b64encode("\n".join(unique_links).encode("utf-8")).decode("utf-8")
+
+    # FlClash / mihomo 用的 Clash YAML 订阅
+    clash_proxies = []
+    for link in unique_links:
+        proxy = parse_node(link)
+        if proxy is None:
+            print(f"跳过不支持的节点: {link.split('://', 1)[0]}")
+            continue
+        clash_proxies.append(proxy)
+
+    used_names = set()
+    for proxy in clash_proxies:
+        base = proxy["name"]
+        index = 2
+        while proxy["name"] in used_names:
+            proxy["name"] = f"{base} {index}"
+            index += 1
+        used_names.add(proxy["name"])
+
+    try:
+        with open("subscription.txt", "w", encoding="utf-8", newline="\n") as f:
+            f.write(subscription)
+        print("\n成功！v2ray 订阅已写入: subscription.txt")
+        if len(subscription) < 200:
+            print(f"订阅内容预览: {subscription}")
+
+        if clash_proxies:
+            with open("clash.yaml", "w", encoding="utf-8", newline="\n") as f:
+                f.write(build_clash_config(clash_proxies))
+            print(f"成功！Clash 订阅已写入: clash.yaml（{len(clash_proxies)} 个节点）")
+        else:
+            print("警告：没有可转换的 Clash 节点，保留旧的 clash.yaml 不变。")
+    except IOError as e:
+        print(f"\n写入文件时出错: {e}")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    result = build_subscription(SOURCES)
-
-    if not result:
-        sys.exit(1)
-
-    try:
-        with open("subscription.txt", "w", encoding="utf-8") as f:
-            f.write(result)
-        print("\n成功！订阅链接已写入文件: subscription.txt")
-        if len(result) < 200:
-            print(f"订阅内容预览: {result}")
-        else:
-            print("订阅内容较长，请查看文件。")
-    except IOError as e:
-        print(f"\n写入文件时出错: {e}")
-        sys.exit(1)
+    sys.exit(main())
