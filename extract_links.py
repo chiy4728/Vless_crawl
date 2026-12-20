@@ -413,18 +413,41 @@ def to_yaml(value, indent=0):
 
 
 def build_clash_config(proxies):
-    """生成 FlClash/mihomo 可直接导入的完整配置。"""
+    """生成 FlClash/mihomo 可直接导入的完整配置（含国内直连分流）。"""
     names = [proxy["name"] for proxy in proxies]
     config = {
         "mixed-port": 7890,
         "allow-lan": False,
         "mode": "rule",
         "log-level": "info",
+        "ipv6": True,
+        "dns": {
+            "enable": True,
+            "ipv6": True,
+            "enhanced-mode": "fake-ip",
+            "fake-ip-range": "198.18.0.1/16",
+            "fake-ip-filter": ["*.lan", "*.local"],
+            # 国内可用的 DoH，用于解析代理服务器域名
+            "nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+            "proxy-server-nameserver": ["https://223.5.5.5/dns-query"],
+        },
         "proxies": proxies,
         "proxy-groups": [
             {"name": "PROXY", "type": "select", "proxies": names + ["DIRECT"]},
         ],
-        "rules": ["MATCH,PROXY"],
+        # 分流规则：局域网/国内流量直连，其余走代理
+        "rules": [
+            "DOMAIN-SUFFIX,local,DIRECT",
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+            "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+            "GEOSITE,cn,DIRECT",
+            "GEOIP,CN,DIRECT",
+            "MATCH,PROXY",
+        ],
     }
     return to_yaml(config) + "\n"
 
