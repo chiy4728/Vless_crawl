@@ -13,6 +13,12 @@ SOURCES = [
     "https://alvin9999.com/v2ray%E5%85%8D%E8%B4%B9%E8%B4%A6%E5%8F%B7/",
 ]
 
+# 备用源：主源抓不到任何节点时才使用
+FALLBACK_SOURCES = [
+    "https://gitlab.com/zhifan999/fq/-/wikis/v2ray%E5%85%8D%E8%B4%B9%E8%B4%A6%E5%8F%B7",
+    "https://github.com/Alvin9999-max/fanqiang/wiki/v2ray%E5%85%8D%E8%B4%B9%E8%B4%A6%E5%8F%B7",
+]
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -452,8 +458,8 @@ def build_clash_config(proxies):
     return to_yaml(config) + "\n"
 
 
-def collect_unique_links(sources):
-    """抓取所有源站并合并去重；没有任何节点时返回空列表。"""
+def gather_links(sources):
+    """依次抓取源站并提取节点链接。"""
     all_links = []
     for url in sources:
         print(f"正在从以下地址抓取链接:\n{url}\n")
@@ -465,6 +471,15 @@ def collect_unique_links(sources):
         links = extract_links(content)
         print(f"发现 {len(links)} 条链接")
         all_links.extend(links)
+    return all_links
+
+
+def collect_unique_links(sources, fallback_sources=()):
+    """抓取所有源站并合并去重；主源无节点时改用备用源。"""
+    all_links = gather_links(sources)
+    if not all_links and fallback_sources:
+        print("主源没有可用节点，改用备用源...")
+        all_links = gather_links(fallback_sources)
 
     if not all_links:
         return []
@@ -479,7 +494,7 @@ def collect_unique_links(sources):
 
 
 def main():
-    unique_links = collect_unique_links(SOURCES)
+    unique_links = collect_unique_links(SOURCES, FALLBACK_SOURCES)
     if not unique_links:
         print("没有找到任何有效节点链接。")
         return 1
