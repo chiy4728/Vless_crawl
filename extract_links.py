@@ -419,7 +419,7 @@ def to_yaml(value, indent=0):
 
 
 def build_clash_config(proxies):
-    """生成 FlClash/mihomo 可直接导入的完整配置（含国内直连分流）。"""
+    """生成 FlClash/mihomo 可直接导入的完整配置（含分流规则和自动择点）。"""
     names = [proxy["name"] for proxy in proxies]
     config = {
         "mixed-port": 7890,
@@ -439,10 +439,24 @@ def build_clash_config(proxies):
         },
         "proxies": proxies,
         "proxy-groups": [
-            {"name": "PROXY", "type": "select", "proxies": names + ["DIRECT"]},
+            # 默认使用自动测速选出的最快节点，也可以手动切换
+            {
+                "name": "PROXY",
+                "type": "select",
+                "proxies": ["Auto"] + names + ["DIRECT"],
+            },
+            {
+                "name": "Auto",
+                "type": "url-test",
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50,
+                "proxies": names,
+            },
         ],
-        # 分流规则：局域网/国内流量直连，其余走代理
+        # 分流规则：广告拦截、局域网/国内直连，其余走代理
         "rules": [
+            "GEOSITE,category-ads-all,REJECT",
             "DOMAIN-SUFFIX,local,DIRECT",
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
             "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
