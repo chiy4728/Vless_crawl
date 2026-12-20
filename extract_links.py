@@ -2,6 +2,7 @@ import base64
 import html
 import json
 import re
+import socket
 import sys
 import urllib.parse
 from collections import Counter
@@ -394,6 +395,31 @@ def normalize_link_name(link):
     return f"{base}#{urllib.parse.quote(name)}" if name else base
 
 
+def ip_family(host):
+    """返回 ipv4 / ipv6 / domain，用于节点命名。"""
+    for family, label in ((socket.AF_INET6, "ipv6"), (socket.AF_INET, "ipv4")):
+        try:
+            socket.inet_pton(family, host)
+            return label
+        except OSError:
+            continue
+    try:
+        families = {info[0] for info in socket.getaddrinfo(host, None)}
+        if socket.AF_INET in families:
+            return "ipv4"
+        if socket.AF_INET6 in families:
+            return "ipv6"
+    except OSError:
+        pass
+    return "domain"
+
+
+def node_name(proxy):
+    """按 协议-传输方式-IP类型 命名，例如 vmess-ws-ipv6 / anytls-tcp-ipv4。"""
+    network = str(proxy.get("network") or "tcp").lower()
+    return f"{proxy['type']}-{network}-{ip_family(str(proxy['server']))}"
+
+
 def yaml_scalar(value):
     if value is True:
         return "true"
@@ -542,7 +568,7 @@ def main():
         if proxy is None:
             print(f"跳过不支持的节点: {link.split('://', 1)[0]}")
             continue
-        proxy["name"] = clean_name(proxy["name"], f"{proxy['type']}-{proxy['server']}")
+        proxy["name"] = node_name(proxy)
         clash_proxies.append(proxy)
 
     used_names = set()

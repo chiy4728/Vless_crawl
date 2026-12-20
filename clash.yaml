@@ -28,7 +28,7 @@ proxies:
     network: "ws"
     ws-opts:
       path: "/alvin9999.com"
-  - name: "alvin9999.com节点"
+  - name: "anytls-tcp-ipv4"
     type: "anytls"
     server: "ip5.934618.xyz"
     port: 45550
@@ -41,7 +41,7 @@ proxy-groups:
     proxies:
       - "Auto"
       - "vmess-ws-ipv6"
-      - "alvin9999.com节点"
+      - "anytls-tcp-ipv4"
       - "DIRECT"
   - name: "Auto"
     type: "url-test"
@@ -50,7 +50,7 @@ proxy-groups:
     tolerance: 50
     proxies:
       - "vmess-ws-ipv6"
-      - "alvin9999.com节点"
+      - "anytls-tcp-ipv4"
 rules:
   - "GEOSITE,category-ads-all,REJECT"
   - "DOMAIN-SUFFIX,local,DIRECT"
