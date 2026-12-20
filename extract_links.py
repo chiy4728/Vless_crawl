@@ -376,6 +376,24 @@ def parse_ss_node(link):
     }
 
 
+def clean_name(name, fallback=""):
+    """清理节点名称：去掉 Markdown 残留（换行、代码块符号等）。"""
+    text = urllib.parse.unquote(name or "")
+    text = text.replace("\\n", " ")
+    text = re.split(r"[\r\n]", text)[0]
+    text = re.sub(r"[`<>]", "", text).strip()
+    return text[:60] or fallback
+
+
+def normalize_link_name(link):
+    """重写链接的 #fragment 为清理后的名称（fragment 只用于显示）。"""
+    if "#" not in link:
+        return link
+    base, fragment = link.split("#", 1)
+    name = clean_name(fragment)
+    return f"{base}#{urllib.parse.quote(name)}" if name else base
+
+
 def yaml_scalar(value):
     if value is True:
         return "true"
@@ -499,6 +517,7 @@ def collect_unique_links(sources, fallback_sources=()):
         return []
 
     unique_links = advanced_deduplication(all_links)
+    unique_links = [normalize_link_name(link) for link in unique_links]
     print("\n--- 提取并去重后的结果 ---")
     print(f"总计保留 {len(unique_links)} 条独立链接:")
     counts = Counter(link.split("://", 1)[0].lower() for link in unique_links)
@@ -523,6 +542,7 @@ def main():
         if proxy is None:
             print(f"跳过不支持的节点: {link.split('://', 1)[0]}")
             continue
+        proxy["name"] = clean_name(proxy["name"], f"{proxy['type']}-{proxy['server']}")
         clash_proxies.append(proxy)
 
     used_names = set()
