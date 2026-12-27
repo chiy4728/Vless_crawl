@@ -31,7 +31,7 @@ proxies:
   - name: "anytls-tcp-ipv4"
     type: "anytls"
     server: "ip5.934618.xyz"
-    port: 45550
+    port: 55001
     password: "dongtaiwang.com"
     udp: true
     sni: "ip5.934618.xyz"
